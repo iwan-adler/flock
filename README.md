@@ -81,7 +81,7 @@ scale per 256 values and *stochastic rounding*, which is unbiased: the error is
 just a little extra gradient noise. 3.9x less traffic.
 
 **Zero-dependency server.** `server/ws.js` is an RFC 6455 WebSocket server
-(handshake, masking, fragmentation, ping/pong) in 110 lines, tested against
+(handshake, masking, fragmentation, ping/pong) in under 100 lines, tested against
 Node's built-in WebSocket client.
 
 ## Benchmarks
