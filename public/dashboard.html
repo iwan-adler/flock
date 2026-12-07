@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flock · dashboard</title>
+<style>
+  :root { color-scheme: dark; --fg: #e8eaf0; --dim: #8b90a0; --acc: #7cf0b4; --card: #161a22; --line: #262c38; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: #0d0f14; color: var(--fg); }
+  header { display: flex; gap: 32px; align-items: baseline; padding: 20px 28px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 15px; letter-spacing: .2em; color: var(--dim); }
+  .kpi b { display: block; font-size: 28px; font-variant-numeric: tabular-nums; }
+  .kpi span { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+  main { display: grid; grid-template-columns: 380px 1fr; gap: 20px; padding: 20px 28px; }
+  section { background: var(--card); border-radius: 12px; padding: 16px; }
+  h2 { margin: 0 0 10px; font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; font-weight: 600; }
+  canvas { width: 100%; display: block; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  td:first-child, th:first-child { text-align: left; }
+  .ok { color: var(--acc); } .bad { color: #ff7a7a; }
+  #events { font: 12px ui-monospace, monospace; color: var(--dim); max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>FLOCK</h1>
+  <div class="kpi"><b id="phones">0</b><span>phones in the ring</span></div>
+  <div class="kpi"><b id="step">0</b><span>step</span></div>
+  <div class="kpi"><b id="acc">–</b><span>test accuracy</span></div>
+  <div class="kpi"><b id="sps">–</b><span>samples / s</span></div>
+  <div class="kpi"><b id="verify">–</b><span>replicas bit-identical</span></div>
+</header>
+<main>
+  <div style="display:grid; gap:20px; align-content:start">
+    <section><h2>Ring</h2><canvas id="ring" height="300"></canvas></section>
+    <section><h2>Membership log</h2><div id="events"></div></section>
+  </div>
+  <div style="display:grid; gap:20px; align-content:start">
+    <section><h2>Training loss and test accuracy</h2><canvas id="chart" height="260"></canvas></section>
+    <section><h2>Phones</h2>
+      <table><thead><tr><th>phone</th><th>batch</th><th>compute ms</th><th>sync ms</th><th>samples/s</th><th>sent</th><th>step</th></tr></thead><tbody id="peers"></tbody></table>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const COLORS = ['#7cf0b4', '#7ab8ff', '#ffb86b', '#f78fb3', '#c3a6ff', '#ffe066', '#6ee7e7', '#ff7a7a'];
+function fit(c) { const r = devicePixelRatio || 1; c.width = c.clientWidth * r; c.height = c.clientHeight * r || c.height; const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); return [g, c.clientWidth, c.height / r]; }
+
+function drawRing(s, phase) {
+  const c = $('ring'), [g, W, H] = fit(c);
+  const m = s.view.members, n = m.length, R = Math.min(W, H) / 2 - 40, cx = W / 2, cy = H / 2;
+  g.clearRect(0, 0, W, H);
+  if (!n) { g.fillStyle = '#8b90a0'; g.fillText('waiting for phones…', cx - 50, cy); return; }
+  const pos = (i) => [cx + R * Math.cos(2 * Math.PI * i / n - Math.PI / 2), cy + R * Math.sin(2 * Math.PI * i / n - Math.PI / 2)];
+  g.strokeStyle = '#262c38'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.stroke();
+  if (s.running && n > 1) for (let i = 0; i < n; i++) {
+    // packets travelling clockwise: chunks of the gradient on their way to the right neighbour
+    const t = (phase + i / n) % 1, a = 2 * Math.PI * (i + t) / n - Math.PI / 2;
+    g.fillStyle = COLORS[i % COLORS.length]; g.beginPath(); g.arc(cx + R * Math.cos(a), cy + R * Math.sin(a), 4, 0, 2 * Math.PI); g.fill();
+  }
+  const peers = Object.fromEntries(s.peers.map((p) => [p.id, p]));
+  m.forEach((id, i) => {
+    const [x, y] = pos(i), b = s.view.batches[i], r = 10 + b / 3;
+    g.fillStyle = '#0d0f14'; g.strokeStyle = COLORS[i % COLORS.length]; g.lineWidth = 3;
+    g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.fill(); g.stroke();
+    g.fillStyle = '#e8eaf0'; g.font = '12px system-ui'; g.textAlign = 'center';
+    g.fillText(id, x, y + 4); g.fillStyle = '#8b90a0'; g.fillText(`batch ${b}`, x, y + r + 14);
+  });
+}
+
+function drawChart(s) {
+  const c = $('chart'), [g, W, H] = fit(c);
+  g.clearRect(0, 0, W, H);
+  const h = s.history, e = s.evals; if (!h.length) return;
+  const pad = 36, maxStep = Math.max(h.at(-1).step, 1);
+  const X = (st) => pad + (W - 2 * pad) * st / maxStep;
+  // smoothed loss
+  let ema = h[0].loss; const pts = h.map((p) => [p.step, (ema = 0.9 * ema + 0.1 * p.loss)]);
+  const maxL = Math.max(...pts.map((p) => p[1]), 0.5);
+  g.strokeStyle = '#262c38'; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = pad / 2 + (H - pad) * i / 4; g.beginPath(); g.moveTo(pad, y); g.lineTo(W - pad, y); g.stroke(); }
+  g.strokeStyle = '#ffb86b'; g.lineWidth = 2; g.beginPath();
+  pts.forEach(([st, l], i) => { const y = pad / 2 + (H - pad) * (1 - l / maxL); i ? g.lineTo(X(st), y) : g.moveTo(X(st), y); }); g.stroke();
+  g.strokeStyle = '#7cf0b4'; g.beginPath();
+  e.forEach((p, i) => { const y = pad / 2 + (H - pad) * (1 - p.acc); i ? g.lineTo(X(p.step), y) : g.moveTo(X(p.step), y); }); g.stroke();
+  // membership changes as vertical markers
+  g.fillStyle = '#8b90a0'; g.font = '11px system-ui';
+  let prev = h[0].members;
+  for (const p of h) if (p.members !== prev) { g.fillRect(X(p.step), pad / 2, 1, H - pad); g.fillText(`${p.members}`, X(p.step) + 3, pad / 2 + 10); prev = p.members; }
+  g.fillStyle = '#ffb86b'; g.fillText('loss', pad, H - 6); g.fillStyle = '#7cf0b4'; g.fillText('accuracy', pad + 40, H - 6);
+  g.fillStyle = '#8b90a0'; g.textAlign = 'right'; g.fillText(`step ${maxStep}`, W - pad, H - 6);
+}
+
+let state = null, phase = 0;
+function render() {
+  const s = state; if (!s) return;
+  $('phones').textContent = s.view.members.length;
+  $('step').textContent = s.history.at(-1)?.step ?? 0;
+  $('acc').textContent = s.evals.length ? (100 * s.evals.at(-1).acc).toFixed(1) + '%' : '–';
+  const h = s.history.slice(-20);
+  if (h.length > 2) $('sps').textContent = Math.round(h.slice(1).reduce((a, p) => a + p.global, 0) / (h.at(-1).t - h[0].t));
+  $('verify').innerHTML = s.divergences ? `<span class="bad">${s.divergences} diverged</span>` : `<span class="ok">✓ ${s.verifiedSteps} steps</span>`;
+  $('peers').innerHTML = s.peers.map((p) => `<tr><td>${p.id}${p.inRing ? '' : ' <span style="color:#8b90a0">(waiting)</span>'}</td><td>${p.batch ?? '–'}</td><td>${p.computeMs?.toFixed(0) ?? '–'}</td><td>${p.commMs?.toFixed(0) ?? '–'}</td><td>${p.speed ? Math.round(p.speed * 1000) : '–'}</td><td>${p.bytesOut ? (p.bytesOut / 1e6).toFixed(1) + ' MB' : '–'}</td><td>${p.step ?? '–'}</td></tr>`).join('');
+  $('events').textContent = s.events.map((e) => `${e.t.toFixed(1).padStart(6)}s  ${e.text}`).reverse().join('\n');
+  drawChart(s);
+}
+(function anim() { phase = (phase + 0.01) % 1; if (state) drawRing(state, phase); requestAnimationFrame(anim); })();
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?observe`);
+  ws.onmessage = (e) => { state = JSON.parse(e.data); render(); };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+connect();
+</script>
+</body>
+</html>

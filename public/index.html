@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flock · join the swarm</title>
+<style>
+  :root { color-scheme: dark; --fg: #e8eaf0; --dim: #8b90a0; --acc: #7cf0b4; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0d0f14; color: var(--fg); display: grid; place-items: center; min-height: 100vh; }
+  main { width: min(420px, 92vw); text-align: center; }
+  h1 { font-size: 15px; letter-spacing: .2em; color: var(--dim); font-weight: 600; margin: 0 0 24px; }
+  .big { font-size: 64px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .status { color: var(--acc); margin: 4px 0 28px; min-height: 1.4em; }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0; }
+  dl div { background: #161a22; border-radius: 12px; padding: 12px; }
+  dt { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+  dd { margin: 4px 0 0; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .pulse { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--acc); margin-right: 8px; animation: p 1s infinite; }
+  @keyframes p { 50% { opacity: .2 } }
+  p.note { color: var(--dim); font-size: 13px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>FLOCK</h1>
+  <div class="big" id="step">–</div>
+  <div class="status"><span class="pulse"></span><span id="status">connecting</span></div>
+  <dl>
+    <div><dt>you are</dt><dd id="rank">–</dd></div>
+    <div><dt>loss</dt><dd id="loss">–</dd></div>
+    <div><dt>your batch</dt><dd id="batch">–</dd></div>
+    <div><dt>compute / sync</dt><dd id="ms">–</dd></div>
+    <div><dt>sent</dt><dd id="out">–</dd></div>
+    <div><dt>received</dt><dd id="in">–</dd></div>
+  </dl>
+  <p class="note">This phone is training one shared neural network together with every other phone on this page. Gradients go phone-to-phone over WebRTC. Keep the screen on.</p>
+</main>
+<script type="module">
+import { Peer } from './public/peer.js';
+const $ = (id) => document.getElementById(id);
+const mb = (b) => (b / 1e6).toFixed(1) + ' MB';
+const peer = new Peer({
+  slowdown: Number(new URLSearchParams(location.search).get('slow')) || 1,
+  url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
+  onUpdate: (s) => {
+    $('step').textContent = s.step ? `step ${s.step}` : '–';
+    $('status').textContent = s.status;
+    $('rank').textContent = s.rank >= 0 ? `${s.rank + 1} of ${s.members}` : '–';
+    $('loss').textContent = s.loss != null ? s.loss.toFixed(3) : '–';
+    $('batch').textContent = s.batch || '–';
+    $('ms').textContent = s.computeMs ? `${s.computeMs.toFixed(0)} / ${s.commMs.toFixed(0)} ms` : '–';
+    $('out').textContent = mb(s.bytesOut);
+    $('in').textContent = mb(s.bytesIn);
+  },
+});
+window.flock = peer;
+peer.start();
+try { navigator.wakeLock?.request('screen'); } catch {}
+</script>
+</body>
+</html>
